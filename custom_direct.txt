@@ -17,3 +17,4 @@ DOMAIN-KEYWORD,edgetunnel
 DOMAIN-KEYWORD,tackinessann
 DOMAIN-KEYWORD,bibigpt
 DOMAIN-KEYWORD,commandcode.ai
+DOMAIN-SUFFIX,sportsteam368.com
