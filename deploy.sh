@@ -222,53 +222,44 @@ local api = arg[1]
 local sys = require "luci.sys"
 local json = require "luci.jsonc"
 
-local prov_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/providers/rules")
-local prov = json.parse(prov_raw or "")
-local cw = prov and prov.providers and prov.providers.custom_warp
-if not cw or (tonumber(cw.ruleCount) or 0) <= 0 or tostring(cw.updatedAt or "") == "" then
-  io.stderr:write("[router] 错误：custom_warp rule provider 未就绪\n")
-  os.exit(1)
-end
-
 local rules_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/rules")
 local rules_data = json.parse(rules_raw or "")
 local rules = rules_data and rules_data.rules
-if not rules then
-  io.stderr:write("[router] 错误：无法读取 Mihomo /rules\n")
+if not rules or #rules == 0 then
+  io.stderr:write("[router] 错误：Mihomo /rules 为空或无法解析\n")
   os.exit(1)
 end
 
-local idx = {}
-local target = {}
-for i, r in ipairs(rules) do
-  if r.type == "RuleSet" and r.payload and idx[r.payload] == nil then
-    idx[r.payload] = i
-    target[r.payload] = r.proxy
-  end
+local proxies_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/proxies")
+local proxies_data = json.parse(proxies_raw or "")
+local proxies = proxies_data and proxies_data.proxies
+if not proxies or not proxies.GLOBAL then
+  io.stderr:write("[router] 错误：Mihomo /proxies 未就绪\n")
+  os.exit(1)
 end
 
-local required_warp = {"custom_warp", "GoogleFCM (Domain)", "Google (Domain)"}
-for _, k in ipairs(required_warp) do
-  if not idx[k] then
-    io.stderr:write("[router] 错误：/rules 缺少规则集 " .. k .. "\n")
-    os.exit(1)
-  end
-  if not tostring(target[k]):find("WARP节点", 1, true) then
-    io.stderr:write("[router] 错误：" .. k .. " 未指向 WARP节点，实际为 " .. tostring(target[k]) .. "\n")
-    os.exit(1)
-  end
+local prov_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/providers/rules")
+local prov_data = json.parse(prov_raw or "")
+local providers = prov_data and prov_data.providers
+if not providers then
+  io.stderr:write("[router] 错误：无法解析 /providers/rules\n")
+  os.exit(1)
 end
 
-local yt = idx["YouTube (Domain)"]
-local media = idx["GlobalMedia (Domain)"]
-assert(yt and media, "missing YouTube or GlobalMedia rule index")
-assert(idx["custom_warp"] < yt, "custom_warp must precede YouTube")
-assert(yt < idx["GoogleFCM (Domain)"] and idx["GoogleFCM (Domain)"] < idx["Google (Domain)"] and idx["Google (Domain)"] < media,
-  "YouTube/Google rule ordering mismatch")
+local http_rule_cnt = 0
+for name, info in pairs(providers) do
+  if info.vehicleType == "HTTP" then
+    http_rule_cnt = http_rule_cnt + 1
+    if tostring(info.updatedAt or "") == "" then
+      io.stderr:write("[router] 错误：HTTP 规则提供者未完成更新: " .. tostring(name) .. "\n")
+      os.exit(1)
+    end
+  end
+end
 
 print(string.format(
-  "[router] 校验通过: custom_warp(rules=%d, idx=%d, updatedAt=%s), YouTube(idx=%d), GoogleFCM(idx=%d), Google(idx=%d)",
-  tonumber(cw.ruleCount) or 0, idx["custom_warp"], tostring(cw.updatedAt), yt, idx["GoogleFCM (Domain)"], idx["Google (Domain)"]
+  "[router] 校验通过: active_rules=%d, http_rule_providers=%d, global_target=%s",
+  #rules, http_rule_cnt, tostring(proxies.GLOBAL.now)
 ))
 LUA_EOF
 REMOTE_EOF

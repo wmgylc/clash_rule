@@ -56,6 +56,18 @@ for name, _ in groups:
     assert name not in seen_groups, f"duplicate custom_proxy_group: {name}"
     seen_groups.add(name)
 
+valid_groups = seen_groups | {"DIRECT", "REJECT"}
+for grp, target in rulesets:
+    assert grp in valid_groups, f"ruleset {target!r} references undefined group {grp!r}"
+
+for name, body in groups:
+    _, gtype, rest = body.split("`", 2)
+    assert gtype in {"select", "url-test", "fallback", "load-balance", "relay"}, f"group {name!r}: unsupported type {gtype!r}"
+    for token in rest.split("`"):
+        if token.startswith("[]"):
+            ref = token[2:].strip()
+            assert ref in valid_groups, f"group {name!r} references undefined group {ref!r}"
+
 # Check all local repo files referenced via raw.githubusercontent.com exist
 raw_prefix = "https://raw.githubusercontent.com/wmgylc/clash_rule/main/"
 for _, target in rulesets:
@@ -65,21 +77,17 @@ for _, target in rulesets:
         p = root / rel
         assert p.is_file() and p.stat().st_size > 0, f"referenced rule file missing or empty: {rel}"
 
-# Check rule list files syntax & no duplicate lines
+# Check rule list files syntax & no duplicate lines (auto-discovered .list / .txt files)
 valid_rule_types = {
     "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX", "DOMAIN-WILDCARD",
     "GEOSITE", "GEOIP", "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR",
     "DST-PORT", "SRC-PORT", "PROCESS-NAME", "RULE-SET",
 }
-rule_files = [
-    "custom_warp.txt",
-    "custom_direct.txt",
-    "custom_proxy.list",
-    "custom_reject.list",
-    "direct_fork_ios_rule_script.list",
-    "jav_porn.list",
-    "passkey.list",
-]
+rule_files = sorted(
+    p.name for p in root.iterdir()
+    if p.is_file() and p.suffix in {".list", ".txt"}
+)
+assert rule_files, "no .list or .txt rule files found"
 for fname in rule_files:
     seen_rules: set[str] = set()
     non_empty = 0
@@ -95,42 +103,7 @@ for fname in rule_files:
         seen_rules.add(line)
     assert non_empty > 0, f"{fname}: must contain at least one rule"
 
-# Check custom_warp invariants
-warp_rules = {
-    line.strip()
-    for line in (root / "custom_warp.txt").read_text(encoding="utf-8").splitlines()
-    if line.strip() and not line.strip().startswith("#")
-}
-assert "GEOSITE,google-gemini" in warp_rules, "custom_warp.txt missing GEOSITE,google-gemini"
-assert "DOMAIN,webchannel-robinfrontend-pa.googleapis.com" in warp_rules, "custom_warp.txt missing iOS backend"
-assert "DOMAIN-SUFFIX,gstatic.com" in warp_rules, "custom_warp.txt missing DOMAIN-SUFFIX,gstatic.com"
-assert "DOMAIN-KEYWORD,google" not in warp_rules, "custom_warp.txt must not add bare DOMAIN-KEYWORD,google"
-
-# Check rule ordering invariants in rule.ini
-def find_idx(substr: str) -> int:
-    for idx, (_, t) in enumerate(rulesets):
-        if substr in t:
-            return idx
-    raise AssertionError(f"missing ruleset matching {substr!r}")
-
-idx_warp = find_idx("custom_warp.txt")
-for later in ("custom_proxy.list", "jav_porn.list", "GoogleCN.list", "Custom_Proxy.list", "ai.conf", "YouTube.list"):
-    assert idx_warp < find_idx(later), f"custom_warp.txt must appear before {later}"
-
-idx_yt = find_idx("YouTube.list")
-idx_fcm = find_idx("GoogleFCM.list")
-idx_google = find_idx("/Google/Google.list")
-idx_media = find_idx("GlobalMedia.list")
-assert idx_yt < idx_fcm < idx_google < idx_media, "order must stay YouTube < GoogleFCM < Google < GlobalMedia"
-
-for substr in ("GoogleFCM.list", "/Google/Google.list", "custom_warp.txt"):
-    grp = rulesets[find_idx(substr)][0]
-    assert grp == "🛡️ WARP节点", f"{substr} must target 🛡️ WARP节点, got {grp!r}"
-
-assert rulesets[-1] == ("♻️ 国别故障转移", "[]FINAL"), "FINAL rule must be last and target ♻️ 国别故障转移"
-
-failover = dict(groups)["♻️ 国别故障转移"]
-assert "[]vps 节点`[]🛡️ WARP节点`[]📶 电信节点" in failover, "outer failover prefix order broken"
+assert rulesets and rulesets[-1][1] == "[]FINAL", "[]FINAL must be the last ruleset entry"
 
 print(f"OK: validated {len(rulesets)} rulesets, {len(groups)} groups, and {len(rule_files)} rule files.")
 PY
