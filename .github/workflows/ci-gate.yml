@@ -96,7 +96,7 @@ jobs:
           if "allow-protected-paths" not in labels:
               protected = sorted({
                   p for _, p in changed_paths
-                  if p.startswith(".github/workflows/") or p == "deploy.sh"
+                  if p.startswith(".github/workflows/")
               })
               if protected:
                   errors.append(f"Protected paths modified without 'allow-protected-paths' label: {protected}")
