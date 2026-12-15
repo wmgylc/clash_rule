@@ -1,0 +1,19 @@
+name: Deploy on Main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    uses: wmgylc/ci-templates/.github/workflows/deploy-trigger.yml@v1
+    secrets:
+      DEPLOY_GATEWAY_URL: ${{ secrets.DEPLOY_GATEWAY_URL }}
+      DEPLOY_GATEWAY_TOKEN: ${{ secrets.DEPLOY_GATEWAY_TOKEN }}
