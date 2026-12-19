@@ -18,6 +18,3 @@ DOMAIN-KEYWORD,tackinessann
 DOMAIN-KEYWORD,bibigpt
 DOMAIN-KEYWORD,commandcode.ai
 DOMAIN-SUFFIX,sportsteam368.com
-# GGC 经 hy2 仅握手无数据，改直连保障下载
-DOMAIN-SUFFIX,googlevideo.com
-DOMAIN-SUFFIX,xn--ngstr-lra8j.com
