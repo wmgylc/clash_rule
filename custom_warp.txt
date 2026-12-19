@@ -1,4 +1,30 @@
+# Google Play 边缘与控制节点
 DOMAIN-KEYWORD,sn-ni57rn76
 DOMAIN,play-fe.googleapis.com
+
+# Gemini 核心规则（保留在 ai.conf 与 jav_porn.list 之前）
 DOMAIN,webchannel-robinfrontend-pa.googleapis.com
 GEOSITE,google-gemini
+
+# Google 静态资源与谷歌系 AI 域名（避免被 Custom_Proxy / ai.conf 抢先匹配到非 WARP 节点）
+DOMAIN-SUFFIX,gstatic.com
+DOMAIN,ai.google.dev
+DOMAIN,aida.googleapis.com
+DOMAIN,aisandbox-pa.googleapis.com
+DOMAIN,alkalicore-pa.clients6.google.com
+DOMAIN-KEYWORD,alkalimakersuite-pa.clients6.google.com
+DOMAIN,antigravity.google
+DOMAIN,antigravity-unleash.goog
+DOMAIN,jules.google.com
+DOMAIN-SUFFIX,aistudio.google.com
+DOMAIN-SUFFIX,bard.google.com
+DOMAIN-SUFFIX,cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,deepmind.com
+DOMAIN-SUFFIX,deepmind.google
+DOMAIN-SUFFIX,geller-pa.googleapis.com
+DOMAIN-SUFFIX,generativeai.google
+DOMAIN-SUFFIX,generativelanguage.googleapis.com
+DOMAIN-SUFFIX,makersuite.google.com
+DOMAIN-SUFFIX,notebooklm.google
+DOMAIN-SUFFIX,notebooklm.google.com
+DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com

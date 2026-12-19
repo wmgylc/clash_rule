@@ -1,0 +1,239 @@
+name: PR Quality Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run repository checks
+        run: ./test.sh
+
+  gate:
+    name: gate
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.fork == false }}
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check PR diff, protected paths, secrets, and deploy.sh
+        id: diff_guard
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          python3 - <<'PY'
+          import os, posixpath, re, subprocess, sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          labels = {l.strip() for l in os.environ.get("PR_LABELS", "").split(",") if l.strip()}
+
+          has_merge = subprocess.run(["git", "rev-parse", "--verify", "HEAD^2"], capture_output=True).returncode == 0
+          diff_range = ["HEAD^1", "HEAD^2"] if has_merge else [f"{base_sha}...{head_sha}"]
+          head_ref = "HEAD" if has_merge else head_sha
+
+          def git_bytes(args):
+              return subprocess.check_output(["git", "-c", "core.quotePath=false", *args])
+
+          raw_numstat = git_bytes(["diff", "-z", "--numstat", *diff_range]).split(b"\0")
+          total_lines = 0
+          for rec in raw_numstat:
+              if not rec:
+                  continue
+              parts = rec.decode("utf-8", "surrogateescape").split("\t", 2)
+              if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                  total_lines += int(parts[0]) + int(parts[1])
+
+          errors = []
+          if total_lines > 3500:
+              errors.append(f"PR diff too large: {total_lines} lines > 3500")
+
+          raw_status = git_bytes(["diff", "-z", "--name-status", *diff_range]).split(b"\0")
+          i = 0
+          changed_paths = []
+          while i < len(raw_status):
+              if not raw_status[i]:
+                  i += 1
+                  continue
+              st = raw_status[i].decode("utf-8", "surrogateescape")
+              i += 1
+              if i >= len(raw_status):
+                  break
+              p1 = raw_status[i].decode("utf-8", "surrogateescape")
+              i += 1
+              if st.startswith(("R", "C")) and i < len(raw_status):
+                  p2 = raw_status[i].decode("utf-8", "surrogateescape")
+                  i += 1
+                  changed_paths.extend([(st, p1), (st, p2)])
+              else:
+                  changed_paths.append((st, p1))
+
+          if "allow-protected-paths" not in labels:
+              protected = sorted({
+                  p for _, p in changed_paths
+                  if p.startswith(".github/workflows/")
+              })
+              if protected:
+                  errors.append(f"Protected paths modified without 'allow-protected-paths' label: {protected}")
+
+          secret_re = re.compile(r"(gh[pousr]_[A-Za-z0-9_]{20,}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)")
+          for st, path in changed_paths:
+              if st.startswith("D"):
+                  continue
+              base = posixpath.basename(path)
+              if base == ".env" or (base.startswith(".env.") and base != ".env.example") or base.endswith((".pem", ".key")):
+                  errors.append(f"Forbidden sensitive file in PR: {path}")
+          added = git_bytes(["diff", "--unified=0", *diff_range]).decode("utf-8", "replace")
+          for line in added.splitlines():
+              if line.startswith("+") and not line.startswith("+++") and secret_re.search(line[1:]):
+                  errors.append("Potential secret or private key material found in added diff lines.")
+                  break
+
+          deploy_entry = git_bytes(["ls-tree", head_ref, "--", "deploy.sh"]).decode("utf-8", "replace").strip()
+          if not deploy_entry.startswith(("100644 blob ", "100755 blob ")):
+              errors.append("Root deploy.sh must be tracked in Git as a regular file (100644 or 100755).")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print(f"diff-guard passed ({total_lines} lines changed).")
+          PY
+
+      - name: Send Bark notification on failure
+        if: ${{ !cancelled() && (steps.diff_guard.outcome != 'success' || needs.test.result != 'success') }}
+        env:
+          BARK_PUSH_URL: ${{ secrets.BARK_PUSH_URL }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.parse, urllib.request
+          base = os.environ.get("BARK_PUSH_URL", "").strip().rstrip("/")
+          if not base:
+              raise SystemExit(0)
+          title = "代码门禁"
+          serial = os.environ.get("RUN_ID", "")[-6:] or "000000"
+          body = f"仓库 {os.environ['REPO_NAME']} 的 #{os.environ['PR_NUM']} 号 PR 未通过门禁。\nPR地址: {os.environ['PR_URL']}\n流水号:{serial}"
+          url = f"{base}/{urllib.parse.quote(title, safe='')}/{urllib.parse.quote(body, safe='')}?group=github-gate"
+          try:
+              urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=10).close()
+          except Exception:
+              pass
+          PY
+
+      - name: Verify required checks passed
+        env:
+          DIFF_RES: ${{ steps.diff_guard.outcome }}
+          TEST_RES: ${{ needs.test.result }}
+        run: |
+          test "$DIFF_RES" = "success"
+          test "$TEST_RES" = "success"
+
+  auto-merge:
+    name: auto-merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    needs: [gate]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success'
+        && github.event_name == 'pull_request'
+        && !github.event.pull_request.draft && github.event.pull_request.head.repo.fork == false }}
+    steps:
+      - name: Auto squash-merge via git-deploy-gateway
+        env:
+          DEPLOY_URL: ${{ secrets.DEPLOY_GATEWAY_URL }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_GATEWAY_TOKEN }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import http.client, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+
+          deploy_url = os.environ.get("DEPLOY_URL", "").strip()
+          deploy_token = os.environ.get("DEPLOY_TOKEN", "").strip()
+          if not deploy_url or not deploy_token:
+              print("DEPLOY_GATEWAY_URL or DEPLOY_GATEWAY_TOKEN not configured; skipping auto-merge.")
+              sys.exit(0)
+
+          parsed = urllib.parse.urlparse(deploy_url)
+          base_path = parsed.path.rstrip("/")
+          if base_path.endswith("/deploy"):
+              target_path = base_path[:-len("/deploy")] + "/pr/auto-merge"
+          else:
+              target_path = base_path + "/pr/auto-merge"
+          auto_merge_url = urllib.parse.urlunparse(parsed._replace(path=target_path, query="", fragment=""))
+
+          payload = json.dumps({
+              "repo": os.environ["REPO_NAME"].strip(),
+              "pr_number": int(os.environ["PR_NUM"].strip()),
+              "head_sha": os.environ["HEAD_SHA"].strip(),
+          }).encode("utf-8")
+          headers = {
+              "Authorization": f"Bearer {deploy_token}",
+              "Content-Type": "application/json",
+              "User-Agent": "clash-rule-auto-merge/1.0",
+          }
+
+          deadline = time.monotonic() + 90.0
+          while True:
+              req = urllib.request.Request(auto_merge_url, data=payload, method="POST", headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as resp:
+                      body_text = resp.read().decode("utf-8", "ignore")
+                      print(f"Auto-merge result (HTTP {resp.status}): {body_text}")
+                      sys.exit(0)
+              except urllib.error.HTTPError as exc:
+                  body_text = exc.read().decode("utf-8", "ignore")
+                  gate_hdr = str(exc.headers.get("X-Deploy-Gate-State") or "").strip()
+                  if exc.code == 412 and gate_hdr in {"pr_hold", "pr_draft"}:
+                      print(f"::notice::Auto-merge skipped ({gate_hdr}): {body_text}")
+                      sys.exit(0)
+                  if exc.code == 412 and gate_hdr == "gate_pending" and time.monotonic() < deadline:
+                      print(f"Check-runs still syncing ({body_text}); retrying in 5s...")
+                      time.sleep(5)
+                      continue
+                  if exc.code in {502, 503, 504} and time.monotonic() < deadline:
+                      print(f"Transient HTTP {exc.code}; retrying in 5s...")
+                      time.sleep(5)
+                      continue
+                  print(f"::error::Auto-merge failed (HTTP {exc.code}): {body_text}")
+                  sys.exit(1)
+              except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                  if time.monotonic() < deadline:
+                      print(f"Transient connection error ({exc}); retrying in 5s...")
+                      time.sleep(5)
+                      continue
+                  print(f"::error::Auto-merge request failed: {exc}")
+                  sys.exit(1)
+          PY
