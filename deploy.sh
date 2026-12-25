@@ -104,7 +104,7 @@ SHORT_SHA="${TARGET_SHA:0:7}"
 
 echo "[deploy] 开始刷新旁路由 (${ROUTER_IP}) OpenClash 配置与规则集，目标提交: ${SHORT_SHA}"
 
-REMOTE_SCRIPT=$(cat <<'REMOTE_EOF'
+IFS= read -r -d '' REMOTE_SCRIPT <<'REMOTE_EOF' || true
 set -eu
 SHORT_SHA="$1"
 API_BASE="$2"
@@ -160,18 +160,27 @@ if [ -f /tmp/openclash.log ]; then
   fi
 fi
 
+# openclash.sh 可能异步重启 Mihomo，先等待重启窗口稳定，再要求控制面连续两次就绪
+sleep 3
 api_ready=0
+stable_hits=0
 i=0
-while [ "$i" -lt 25 ]; do
-  if curl -fsS --connect-timeout 2 --max-time 3 "${API_BASE}/version" >/dev/null 2>&1; then
-    api_ready=1
-    break
+while [ "$i" -lt 30 ]; do
+  if curl -fsS --connect-timeout 2 --max-time 3 "${API_BASE}/version" >/dev/null 2>&1 \
+    && curl -fsS --connect-timeout 2 --max-time 3 "${API_BASE}/providers/rules" >/dev/null 2>&1; then
+    stable_hits=$((stable_hits + 1))
+    if [ "$stable_hits" -ge 2 ]; then
+      api_ready=1
+      break
+    fi
+  else
+    stable_hits=0
   fi
   i=$((i + 1))
   sleep 2
 done
 if [ "$api_ready" -ne 1 ]; then
-  echo "[router] 错误：等待 Mihomo 控制面 (${API_BASE}/version) 超时" >&2
+  echo "[router] 错误：等待 Mihomo 控制面 (${API_BASE}) 稳定就绪超时" >&2
   exit 1
 fi
 
@@ -186,10 +195,47 @@ local function urlencode(s)
   end))
 end
 
+local function sleep_sec(sec)
+  os.execute("sleep " .. tostring(sec))
+end
+
+local function http_get_json(url, max_attempts)
+  local delays = {2, 3, 5}
+  for attempt = 1, max_attempts do
+    local raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 '" .. url .. "' 2>/dev/null || true")
+    local data = json.parse(raw or "")
+    if data then
+      return data
+    end
+    if attempt < max_attempts then
+      sleep_sec(delays[math.min(attempt, #delays)])
+    end
+  end
+  return nil
+end
+
+local function http_put_ok(url, max_attempts)
+  local delays = {2, 3, 5}
+  local last_code = "000"
+  for attempt = 1, max_attempts do
+    local code = sys.exec("curl -sS -o /dev/null -w %{http_code} --connect-timeout 2 --max-time 25 -X PUT '" .. url .. "' 2>/dev/null || echo 000")
+    code = code:gsub("%s+", "")
+    if code == "200" or code == "204" then
+      return true, code
+    end
+    last_code = code
+    if attempt < max_attempts and (code == "000" or tonumber(code) == nil or tonumber(code) >= 500) then
+      sleep_sec(delays[math.min(attempt, #delays)])
+    else
+      break
+    end
+  end
+  return false, last_code
+end
+
 local failed = 0
 for _, kind in ipairs({"proxies", "rules"}) do
-  local raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/providers/" .. kind)
-  local data = json.parse(raw or "")
+  local data = http_get_json(api .. "/providers/" .. kind, 4)
   if not (data and data.providers) then
     io.stderr:write("[router] 错误：无法解析 /providers/" .. kind .. "\n")
     os.exit(1)
@@ -199,8 +245,8 @@ for _, kind in ipairs({"proxies", "rules"}) do
     if info.vehicleType == "HTTP" then
       total_cnt = total_cnt + 1
       local url = api .. "/providers/" .. kind .. "/" .. urlencode(name)
-      local code = sys.exec("curl -sS -o /dev/null -w %{http_code} --connect-timeout 2 --max-time 25 -X PUT '" .. url .. "'")
-      if code == "200" or code == "204" then
+      local ok, code = http_put_ok(url, 4)
+      if ok then
         ok_cnt = ok_cnt + 1
       else
         failed = failed + 1
@@ -209,37 +255,31 @@ for _, kind in ipairs({"proxies", "rules"}) do
     end
   end
   print(string.format("[router] HTTP %s 刷新完成: %d/%d", kind, ok_cnt, total_cnt))
+  if kind == "proxies" then
+    sleep_sec(2)
+  end
 end
 if failed > 0 then
   os.exit(1)
 end
-LUA_EOF
 
-sleep 2
+sleep_sec(2)
 
-lua - "$API_BASE" <<'LUA_EOF'
-local api = arg[1]
-local sys = require "luci.sys"
-local json = require "luci.jsonc"
-
-local rules_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/rules")
-local rules_data = json.parse(rules_raw or "")
+local rules_data = http_get_json(api .. "/rules", 4)
 local rules = rules_data and rules_data.rules
 if not rules or #rules == 0 then
   io.stderr:write("[router] 错误：Mihomo /rules 为空或无法解析\n")
   os.exit(1)
 end
 
-local proxies_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/proxies")
-local proxies_data = json.parse(proxies_raw or "")
+local proxies_data = http_get_json(api .. "/proxies", 4)
 local proxies = proxies_data and proxies_data.proxies
 if not proxies or not proxies.GLOBAL then
   io.stderr:write("[router] 错误：Mihomo /proxies 未就绪\n")
   os.exit(1)
 end
 
-local prov_raw = sys.exec("curl -fsS --connect-timeout 2 --max-time 10 " .. api .. "/providers/rules")
-local prov_data = json.parse(prov_raw or "")
+local prov_data = http_get_json(api .. "/providers/rules", 4)
 local providers = prov_data and prov_data.providers
 if not providers then
   io.stderr:write("[router] 错误：无法解析 /providers/rules\n")
@@ -263,7 +303,6 @@ print(string.format(
 ))
 LUA_EOF
 REMOTE_EOF
-)
 
 printf -v Q_SHA '%q' "$SHORT_SHA"
 printf -v Q_API '%q' "$OPENCLASH_API"
