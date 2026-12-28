@@ -14,14 +14,10 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      id-token: write
     uses: wmgylc/ci-templates-public/.github/workflows/pr-gate.yml@v1
     with:
       test_command: "./test.sh"
       # log_mode=config-only 原因: 纯代理规则与配置清单仓库，不含业务运行源码
       require_log_contract: false
-    secrets:
-      OCR_LLM_URL: ${{ secrets.OCR_LLM_URL }}
-      OCR_LLM_AUTH_TOKEN: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
-      BARK_PUSH_URL: ${{ secrets.BARK_PUSH_URL }}
-      DEPLOY_GATEWAY_URL: ${{ secrets.DEPLOY_GATEWAY_URL }}
-      DEPLOY_GATEWAY_TOKEN: ${{ secrets.DEPLOY_GATEWAY_TOKEN }}
+      deploy_gateway_url: ${{ vars.DEPLOY_GATEWAY_URL }}
